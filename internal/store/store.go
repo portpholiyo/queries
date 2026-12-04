@@ -34,6 +34,7 @@ type NewQuery struct {
 	UserAgent string
 	Body      string
 	Images    []Image
+	AccountID int64 // 0 = sent without an account
 }
 
 // FileRef identifies a stored image.
@@ -229,8 +230,8 @@ func (s *Store) CreateQuery(ctx context.Context, q NewQuery) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `INSERT INTO queries.queries (id, ip_hash, user_agent, body) VALUES ($1,$2,$3,$4)`,
-		q.ID, q.IPHash, q.UserAgent, q.Body); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO queries.queries (id, ip_hash, user_agent, body, account_id) VALUES ($1,$2,$3,$4,NULLIF($5::bigint,0))`,
+		q.ID, q.IPHash, q.UserAgent, q.Body, q.AccountID); err != nil {
 		return err
 	}
 	for i, im := range q.Images {

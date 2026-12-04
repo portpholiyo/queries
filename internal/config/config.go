@@ -26,6 +26,11 @@ type Config struct {
 	SlackBotToken string
 	SlackAppToken string
 	CaptchaSecret string
+	EmailKey      string // encrypts account email addresses
+	EmailIndexKey string // keyed hash to look an address up
+
+	CookieSecure bool // false only for a plain-HTTP staging copy
+	AccountCap   int  // new accounts per day
 
 	SlackChannelID string // channel where queries are posted
 	SlackOwnerID   string // the only Slack user whose thread replies count
@@ -57,6 +62,8 @@ func Load() (*Config, error) {
 		AllowedOrigins:  splitCSV(env("ALLOWED_ORIGINS", "https://example.com,https://www.example.com")),
 		ClientIPHeader:  os.Getenv("CLIENT_IP_HEADER"),
 		DailyCap:        envInt("DAILY_CAP", 100),
+		AccountCap:      envInt("ACCOUNT_DAILY_CAP", 50),
+		CookieSecure:    env("COOKIE_SECURE", "true") != "false",
 		MaxMessageChars: envInt("MAX_MESSAGE_CHARS", 2000),
 		MaxImages:       envInt("MAX_IMAGES", 3),
 		MaxImageBytes:   envInt("MAX_IMAGE_BYTES", 5<<20),
@@ -75,6 +82,8 @@ func Load() (*Config, error) {
 	read(&c.SlackBotToken, "SLACK_BOT_TOKEN_FILE")
 	read(&c.SlackAppToken, "SLACK_APP_TOKEN_FILE")
 	read(&c.CaptchaSecret, "CAPTCHA_SECRET_FILE")
+	read(&c.EmailKey, "EMAIL_KEY_FILE")
+	read(&c.EmailIndexKey, "EMAIL_INDEX_KEY_FILE")
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
@@ -94,7 +103,7 @@ func Load() (*Config, error) {
 	if len(c.IPSalt) < 16 {
 		errs = append(errs, errors.New("ip salt must be at least 16 characters"))
 	}
-	if c.DailyCap < 1 || c.MaxMessageChars < 1 || c.MaxImages < 0 || c.MaxImageBytes < 1 {
+	if c.DailyCap < 1 || c.AccountCap < 1 || c.MaxMessageChars < 1 || c.MaxImages < 0 || c.MaxImageBytes < 1 {
 		errs = append(errs, errors.New("numeric settings out of range"))
 	}
 	if len(errs) > 0 {
