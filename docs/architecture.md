@@ -95,25 +95,11 @@ Email addresses are not verified, so a query belongs to an account only if it wa
 ```mermaid
 erDiagram
   direction LR
-  ACCOUNTS ||--o{ SESSIONS : has
-  ACCOUNTS |o--o{ QUERIES : owns
   QUERIES ||--o{ REPLIES : has
   QUERIES ||--o{ FILES : has
   REPLIES ||--o{ FILES : has
-  ACCOUNTS {
-    bigint id PK
-    bytea email_index
-    bytea email_sealed
-    text password_hash
-  }
-  SESSIONS {
-    bytea token_hash PK
-    bigint account_id FK
-    timestamptz expires_at
-  }
   QUERIES {
     text id PK
-    bigint account_id FK
     text ip_hash
     text body
     text slack_ts
@@ -138,6 +124,30 @@ erDiagram
     bool slack_sent
   }
 ```
+Accounts are optional, so a query may have none:
+
+```mermaid
+erDiagram
+  direction LR
+  ACCOUNTS ||--o{ SESSIONS : has
+  ACCOUNTS |o--o{ QUERIES : owns
+  ACCOUNTS {
+    bigint id PK
+    bytea email_index
+    bytea email_sealed
+    text password_hash
+  }
+  SESSIONS {
+    bytea token_hash PK
+    bigint account_id FK
+    timestamptz expires_at
+  }
+  QUERIES {
+    text id PK
+    bigint account_id FK
+  }
+```
+
 Visitor follow-ups share the replies table with the owner's messages (`sender` distinguishes them) and use the same outbox columns. Migrations are embedded in the binary and applied on boot under an advisory lock, so concurrent starts are safe. Images are stored in the database, which keeps backups to a single database dump.
 
 ## Limits (defaults in `internal/config/config.go`)
