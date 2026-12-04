@@ -2,9 +2,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
 
+	"github.com/portpholiyo/queries/internal/account"
 	"github.com/portpholiyo/queries/internal/captcha"
 	"github.com/portpholiyo/queries/internal/config"
 	"github.com/portpholiyo/queries/internal/server"
@@ -30,6 +33,13 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
+	}
+	if len(os.Args) == 2 && os.Args[1] == "delete-account" {
+		if err := deleteAccount(os.Stdin); err != nil {
+			slog.Error("delete account failed", "err", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
@@ -44,6 +54,11 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	vault, err := account.NewVault(cfg.EmailKey, cfg.EmailIndexKey)
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
 
 	st, err := store.Open(ctx, cfg.DBHost, cfg.DBPort, cfg.DBName, cfg.DBUser, cfg.DBPassword)
 	if err != nil {
@@ -74,6 +89,10 @@ func run() error {
 		MaxImages:       cfg.MaxImages,
 		MaxImageBytes:   cfg.MaxImageBytes,
 		SlackStatus:     connected.Load,
+		Accounts:        st,
+		Vault:           vault,
+		AccountCap:      cfg.AccountCap,
+		InsecureCookie:  !cfg.CookieSecure,
 	})
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -86,7 +105,8 @@ func run() error {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
+	go func() { defer wg.Done(); purgeLoop(ctx, st) }()
 	go func() { defer wg.Done(); w.Run(ctx) }()
 	go func() { defer wg.Done(); runSocketMode(ctx, sm, cfg, w, &connected) }()
 	go func() { defer wg.Done(); checkAuth(ctx, api) }()
@@ -114,6 +134,60 @@ func run() error {
 	}
 	wg.Wait()
 	return runErr
+}
+
+// purgeLoop removes expired sessions and long-unused accounts.
+func purgeLoop(ctx context.Context, st *store.Store) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		if err := st.PurgeAccounts(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("account purge failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// deleteAccount serves a visitor's removal request (they cannot reset a
+// forgotten password). The address is read from stdin so it does not appear in
+// the process list or shell history.
+func deleteAccount(in io.Reader) error {
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	email, err := account.NormalizeEmail(line)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	vault, err := account.NewVault(cfg.EmailKey, cfg.EmailIndexKey)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, cfg.DBHost, cfg.DBPort, cfg.DBName, cfg.DBUser, cfg.DBPassword)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	a, err := st.AccountByEmail(ctx, vault.Index(email))
+	if err != nil {
+		return err
+	}
+	if err := st.DeleteAccount(ctx, a.ID); err != nil {
+		return err
+	}
+	slog.Info("account deleted")
+	return nil
 }
 
 // checkAuth logs loudly if the Slack token is wrong, without stopping the

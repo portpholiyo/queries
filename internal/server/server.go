@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/portpholiyo/queries/internal/account"
 	"github.com/portpholiyo/queries/internal/captcha"
 	"github.com/portpholiyo/queries/internal/images"
 	"github.com/portpholiyo/queries/internal/queryid"
@@ -53,6 +54,11 @@ type Options struct {
 	MaxImageBytes   int
 	MaxConcurrent   int // simultaneous submissions being processed (bounds memory)
 	SlackStatus     func() bool
+
+	Accounts       AccountStore
+	Vault          *account.Vault
+	AccountCap     int  // new accounts per day
+	InsecureCookie bool // only for a plain-HTTP staging copy
 }
 
 // Server is the HTTP handler.
@@ -61,6 +67,8 @@ type Server struct {
 	submit  *ipLimiter
 	follow  *ipLimiter
 	track   *ipLimiter
+	auth    *ipLimiter
+	hasher  *account.Hasher
 	sem     chan struct{}
 	origins map[string]struct{}
 	mux     *http.ServeMux
@@ -80,8 +88,14 @@ func New(ctx context.Context, o Options) *Server {
 	if o.FollowUpWindow < 1 {
 		o.FollowUpWindow = 5
 	}
+	if o.AccountCap < 1 {
+		o.AccountCap = 50
+	}
 	s := &Server{
 		opts: o,
+		// Account actions: 1 per 10s sustained, bursts of 10.
+		auth:   newIPLimiter(ctx, 10*time.Second, 10),
+		hasher: account.NewHasher(4), // 4 x 19 MiB
 		// 1 submission per 2 minutes sustained, bursts of 3; 1 lookup per 2s, bursts of 15.
 		submit:  newIPLimiter(ctx, 2*time.Minute, 3),
 		follow:  newIPLimiter(ctx, 20*time.Second, 5),
@@ -98,6 +112,7 @@ func New(ctx context.Context, o Options) *Server {
 	s.mux.HandleFunc("POST /api/query/{id}/replies", s.followUp)
 	s.mux.HandleFunc("GET /api/query/{id}", s.get)
 	s.mux.HandleFunc("GET /api/query/{id}/files/{file}", s.file)
+	s.accountHandlers()
 	return s
 }
 
@@ -136,7 +151,10 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		}
 		// The path carries the query id, which is a credential: log only its shape.
 		path := r.URL.Path
-		if strings.HasPrefix(path, "/api/query/") {
+		known, isAccount := strings.CutPrefix(path, accountPrefix)
+		if _, ok := accountRoutes[known]; isAccount && ok {
+			// a fixed route name, safe to log as it is
+		} else if strings.HasPrefix(path, "/api/query/") {
 			switch {
 			case strings.Contains(path, "/files/"):
 				path = "/api/query/{id}/files/{file}"
@@ -160,6 +178,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		if origin := r.Header.Get("Origin"); origin != "" {
 			if _, ok := s.origins[origin]; ok {
 				h.Set("Access-Control-Allow-Origin", origin)
+				h.Set("Access-Control-Allow-Credentials", "true")
 				h.Set("Vary", "Origin")
 				h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Content-Type")
@@ -243,9 +262,25 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Linking to an account is asked for explicitly, so a query is never saved
+	// to one by surprise, nor silently sent without it after a session ends.
+	var accountID int64
+	if f.save {
+		if !s.allowedOrigin(r) {
+			writeJSON(w, http.StatusForbidden, errBody("origin not allowed"))
+			return
+		}
+		a, ok := s.requireSession(ctx, w, r)
+		if !ok {
+			return
+		}
+		accountID = a.ID
+	}
+
 	id := queryid.New()
 	err = s.opts.Store.CreateQuery(ctx, store.NewQuery{
 		ID: id, IPHash: s.hashIP(ip), UserAgent: truncate(r.UserAgent(), 300), Body: f.message, Images: f.images,
+		AccountID: accountID,
 	})
 	if err != nil {
 		slog.Error("create query failed", "err", err)
@@ -354,6 +389,7 @@ type form struct {
 	message string
 	captcha string
 	images  []store.Image
+	save    bool // save to the signed-in account
 }
 
 // readForm streams the multipart body, enforcing every limit.
@@ -388,6 +424,12 @@ func (s *Server) readForm(r *http.Request) (*form, error) {
 				return nil, err
 			}
 			f.captcha = string(b)
+		case "save":
+			b, err := io.ReadAll(io.LimitReader(p, 8))
+			if err != nil {
+				return nil, err
+			}
+			f.save = string(b) == "1"
 		case "images":
 			if p.FileName() == "" {
 				continue // an empty file input

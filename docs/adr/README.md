@@ -10,5 +10,6 @@ One file per significant decision: context, options, decision, consequences. Add
 | [0004](0004-validate-images-by-content.md) | Validate images by content, reject SVG, strip metadata | Accepted |
 | [0005](0005-layered-abuse-controls.md) | Layer abuse controls instead of relying on one | Accepted |
 | [0006](0006-interfaces-and-real-database-tests.md) | Interfaces for external services, real database for store tests | Accepted |
+| [0007](0007-optional-accounts-with-unverified-email.md) | Optional accounts with unverified email addresses (adds to 0001) | Accepted |
 
 Template: [template.md](template.md)

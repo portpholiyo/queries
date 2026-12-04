@@ -8,7 +8,8 @@ A small, production-minded Go service that lets website visitors send a question
 
 ## Highlights
 - **Never loses a query:** the query is stored first; a worker delivers it to Slack with leases, exponential backoff and idempotent retries, so a Slack outage only delays delivery.
-- **No accounts, no leaks:** the unguessable query ID is the only credential for reading a thread, and it is never logged.
+- **No account needed:** the unguessable query ID is enough to read a thread, and it is never logged.
+- **Optional accounts:** argon2id passwords, encrypted email addresses, HttpOnly sessions; an unverified address never grants access to anything.
 - **Safe uploads:** images are identified by content (never by filename or declared type), SVG is rejected, JPEG metadata (EXIF/XMP, including GPS) is stripped, and files are served with a locked-down CSP.
 - **Two-way Slack sync without a public endpoint:** inbound events over an outbound WebSocket, plus a periodic reconcile for anything missed while the service was down.
 - **Layered abuse controls:** CAPTCHA, per-IP rate limits, a daily cap, bounded concurrent uploads, follow-up limits, HMAC-hashed IPs.
@@ -21,6 +22,8 @@ A small, production-minded Go service that lets website visitors send a question
 | GET | `/api/query/{id}` | Read the thread (query, replies, file URLs) |
 | POST | `/api/query/{id}/replies` | Visitor follow-up |
 | GET | `/api/query/{id}/files/{file}` | Serve an attached image |
+| POST | `/api/query/account/{register,login,logout,password,delete,claim}` | Account actions (JSON) |
+| GET | `/api/query/account/{me,queries}` | Who is signed in, and their queries |
 | GET | `/healthz` | Liveness |
 
 ## Develop
